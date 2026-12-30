@@ -48,7 +48,9 @@ type Tmux struct{}
 
 func (Tmux) run(args ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command("tmux", args...)
+	// -u: treat the output as UTF-8 whatever the locale, or tmux may print
+	// glyphs and separators as "_"
+	cmd := exec.Command("tmux", append([]string{"-u"}, args...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
