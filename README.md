@@ -13,8 +13,8 @@ with any kind of session.
   Click a tab, or press `Ctrl+Tab` / `Ctrl+Shift+Tab`, to switch.
 - **Status at a glance.** Each tab shows whether its agent is working, waiting
   for you or idle, and the right side counts what needs attention.
-- **New sessions.** `Ctrl+n` opens a small form: pick an agent from your own
-  list, fuzzy-search a folder, confirm the name.
+- **New sessions.** `Ctrl+n` opens a small form: pick a template and an agent
+  from your own private config, fuzzy-search a folder, confirm the name.
 - **Works with hc (herdr-core) when you have it.**
   With hc, agents live in hc rather than in tmux (closing tmux doesn't kill
   them), and their status comes from the agents themselves instead of from
@@ -57,36 +57,77 @@ These are root bindings, so tmux takes these keys from every program running
 inside it. Closing a tab's last program moves you to another tab instead of
 detaching (`detach-on-destroy off`).
 
-## Your agents
+## Your agents and templates
 
-The form lists the agents in `~/.config/agent-tabs/agents` (or
-`$XDG_CONFIG_HOME/agent-tabs/agents`). That file is yours: it lives outside
-this repository, so wrappers, accounts and flags stay private. Start from
-[`agents.example`](agents.example):
+The form reads `~/.config/agent-tabs/config` (or
+`$XDG_CONFIG_HOME/agent-tabs/config`). That file is yours: it lives outside
+this repository, so wrappers, accounts and workflows stay private. Start from
+[`config.example`](config.example), which documents every key.
 
+**Agents** are the programs a session can run:
+
+```ini
+[agent claude]
+label   = Claude Code
+command = claude
+
+[agent sh]
+label = Plain shell
 ```
-# TAG    | LABEL               | COMMAND
-claude   | Claude Code         | claude
-codex    | Codex               | codex
-sh       | Plain shell         |
+
+The tag (`claude`) goes into generated session names, `<folder>-<tag>`, made
+unique with `-2`, `-3`, …. Leave `command` out for a plain shell. Each agent
+has a `kind` (claude, codex, …), guessed from its command when left out, so
+`claude-work` and `CLAUDE_CONFIG_DIR=… claude` both count as claude.
+
+**Templates** are kinds of session beyond "an agent in a folder", which is
+always offered first:
+
+```ini
+[template review]
+label   = PR review
+ask     = PR
+hint    = 123, #123 or a PR URL
+name    = pr-{refnum}
+command = {agent} 'Review PR #{refnum}'
+
+[template planner]
+label          = planner
+dir            = ~/src
+name           = planner
+command.claude = {agent} -n {name} '/plan-week'
+command.codex  = {agent} '$plan-week'
 ```
 
-`TAG` goes into session names (`<folder>-<tag>`, made unique with `-2`, `-3`,
-…). An empty `COMMAND` starts a plain shell. Without the file, the form offers
-Claude Code, Codex and a shell. `agent-tabs agents` prints what the form will
-offer and which file it read.
+A template can offer a folder first (`dir`), ask for one more value (`ask`,
+with `hint` as its placeholder) and fix the session's name (`name`). A template
+with a fixed name makes one session of its kind: when it already exists, the
+form switches to it. `command` works with any agent; `command.<kind>` gives the
+line for one kind, and agents of a kind with no line aren't offered. A plain
+shell only goes with "an agent in a folder".
+
+Placeholders: `{agent}` (the agent's command), `{name}`, `{folder}` (the
+folder's name), `{tag}`, `{ref}` (the extra value as typed) and `{refnum}` (its
+last number, so `123`, `#123` and a PR URL all give `123`).
+
+Without the file, the form offers Claude Code, Codex and a shell, and no
+templates. `agent-tabs config` prints what the form will offer and which file
+it read.
 
 ## The new-session form
 
-1. **Agent.** `↑`/`↓` and `Enter`, or a digit.
-2. **Folder.** Type to fuzzy-search (spaces are ignored), `↑`/`↓` to pick. The
-   candidates are the current folder, the folders running agents were started
-   in, zoxide's frequent folders, then folders under `~/src` (two levels) and
-   in `~`. A typed path starting with `/` or `~` is offered first if it exists.
-3. **Name.** Edit the proposed name if you like, then `Enter`.
+1. **Template**, when the config has any. `↑`/`↓` and `Enter`, or a digit.
+2. **Agent**, when more than one fits the template.
+3. **Folder.** Type to fuzzy-search (spaces are ignored), `↑`/`↓` to pick. The
+   candidates are the template's folder, the current folder, the folders
+   running agents were started in, zoxide's frequent folders, then folders
+   under `~/src` (two levels) and in `~`. A typed path starting with `/` or `~`
+   is offered first if it exists.
+4. **The template's extra value**, when it asks for one.
+5. **Name**, unless the template fixes it. Edit the proposed name if you like.
 
-`Esc` goes back a step, and cancels from the first one. The session is created
-and the client switches to it:
+`Enter` moves on; `Esc` goes back a step, and cancels from the first one. The
+session is created and the client switches to it:
 
 - **With hc**, through `hct NAME DIR COMMAND`: hc runs the agent and a tmux
   session of the same name views it.
@@ -169,7 +210,7 @@ command = direct:/path/to/home/.local/bin/agent-tabs terminal
 | `agent-tabs switch next\|prev [-client NAME]` | Switches a client to the next or previous tab |
 | `agent-tabs new [-cwd DIR]` | The new-session form (run in a tmux popup) |
 | `agent-tabs terminal` | For a new terminal window, as above |
-| `agent-tabs agents` | Prints the agents the form offers |
+| `agent-tabs config` | Prints the agents and templates the form offers |
 
 ## Development
 
@@ -177,3 +218,7 @@ command = direct:/path/to/home/.local/bin/agent-tabs terminal
 mise run test       # gofmt check, go vet, unit tests
 mise run build      # ./agent-tabs
 ```
+
+## License
+
+[MIT](LICENSE)

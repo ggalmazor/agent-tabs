@@ -1,0 +1,54 @@
+# agent-tabs: what the new-session form (Ctrl+n) offers.
+# Copy to ~/.config/agent-tabs/config (or $XDG_CONFIG_HOME/agent-tabs/config)
+# and edit it there; that file stays private to your machine.
+
+# ---- agents: the programs a session can run, in the order the form lists them
+#   label    what the form shows (defaults to the tag)
+#   command  the command line; leave it out for a plain shell
+#   kind     claude, codex, ...: which command.<kind> of a template to use.
+#            Guessed from the command when left out (claude-work -> claude).
+# The tag goes into generated session names: <folder>-<tag>.
+
+[agent claude]
+label   = Claude Code
+command = claude
+
+[agent work]
+label   = Claude Code (work account)
+command = CLAUDE_CONFIG_DIR=~/.claude-work claude
+
+[agent codex]
+label   = Codex
+command = codex
+
+[agent sh]
+label = Plain shell
+
+# ---- templates: kinds of session beyond "an agent in a folder" (always first)
+#   label            what the form shows
+#   dir              folder offered first
+#   ask, hint        an extra field to fill in, and its placeholder
+#   name             the session's name; a template with a name makes one
+#                    session of its kind, and the form switches to it if it
+#                    already exists
+#   command          the command line, for any agent
+#   command.<kind>   the command line for agents of that kind; agents with
+#                    neither are not offered for the template
+# Placeholders: {agent} the agent's command, {name} the session name,
+# {folder} the folder's name, {tag} the agent's tag, {ref} what was typed in
+# the extra field, {refnum} the last number in it (123, #123 and a PR URL all
+# give 123).
+
+[template review]
+label   = PR review
+ask     = PR
+hint    = 123, #123 or a PR URL
+name    = pr-{refnum}
+command = {agent} 'Review PR #{refnum}'
+
+[template planner]
+label          = planner
+dir            = ~/src
+name           = planner
+command.claude = {agent} -n {name} '/plan-week'
+command.codex  = {agent} '$plan-week'

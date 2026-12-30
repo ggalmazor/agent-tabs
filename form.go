@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,15 +13,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// The new-session form: pick an agent, then a folder, then confirm the name.
-// Enter creates the session (through hct when hc is available, else as a
-// plain tmux session), switches the client to it, and quits.
+// The new-session form walks through: template (when the config has any),
+// agent (when more than one fits the template), folder, the template's extra
+// field (when it asks for one), and name (unless the template fixes it).
+// Enter on the last step creates the session (through hct when hc is
+// available, else as a plain tmux session), switches the client to it, and
+// quits. A template with a fixed name makes one session of its kind: when it
+// already exists, the form switches to it instead.
 
 type step int
 
 const (
-	stepAgent step = iota
+	stepTemplate step = iota
+	stepAgent
 	stepDir
+	stepRef
 	stepName
 )
 
@@ -30,28 +37,42 @@ type (
 )
 
 type form struct {
-	tmux   Tmux
-	hc     HC
-	useHC  bool
-	agents []Agent
-	cwd    string
+	tmux  Tmux
+	hc    HC
+	useHC bool
+	cfg   Config
+	cwd   string
 
-	step   step
-	agent  int
-	picker dirPicker
-	search textinput.Model
-	name   textinput.Model
-	dir    string // chosen folder, absolute
-	busy   bool
-	err    string
-	width  int
+	step    step
+	history []step // steps to go back to with Esc
+
+	templates []Template
+	tmplIdx   int
+	agents    []Agent // those fitting the chosen template
+	agentIdx  int
+	picker    dirPicker
+	allDirs   []string
+	search    textinput.Model
+	ref       textinput.Model
+	name      textinput.Model
+	dir       string // chosen folder, absolute
+
+	busy  bool
+	err   string
+	width int
 }
 
-func newForm(t Tmux, h HC, agents []Agent, cwd string, useHC bool) form {
-	f := form{tmux: t, hc: h, useHC: useHC, agents: agents, cwd: cwd, width: 80}
+func newForm(t Tmux, h HC, cfg Config, cwd string, useHC bool) form {
+	f := form{tmux: t, hc: h, useHC: useHC, cfg: cfg, cwd: cwd, width: 80, templates: cfg.templates()}
 	f.search = newInput("type to search folders")
+	f.ref = newInput("")
 	f.name = newInput("")
-	f.picker.setCandidates([]string{tildePath(cwd)}, "")
+	f.allDirs = []string{tildePath(cwd)}
+	if len(f.templates) > 1 {
+		f.step = stepTemplate
+	} else {
+		f = f.chooseTemplate(false)
+	}
 	return f
 }
 
@@ -63,9 +84,17 @@ func newInput(placeholder string) textinput.Model {
 	return in
 }
 
+func (f form) tmpl() Template { return f.templates[f.tmplIdx] }
+
+func (f form) agent() Agent { return f.agents[f.agentIdx] }
+
 func (f form) Init() tea.Cmd {
 	cwd, h := f.cwd, f.hc
-	return func() tea.Msg { return dirsMsg(loadDirs(cwd, h.Cwds())) }
+	cmds := []tea.Cmd{func() tea.Msg { return dirsMsg(loadDirs(cwd, h.Cwds())) }}
+	if f.step == stepDir {
+		cmds = append(cmds, textinput.Blink)
+	}
+	return tea.Batch(cmds...)
 }
 
 func (f form) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -74,7 +103,8 @@ func (f form) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		f.width = msg.Width
 		return f, nil
 	case dirsMsg:
-		f.picker.setCandidates(msg, f.search.Value())
+		f.allDirs = msg
+		f.setDirCandidates()
 		return f, nil
 	case createdMsg:
 		f.busy = false
@@ -88,14 +118,34 @@ func (f form) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return f, nil
 		}
 		f.err = ""
-		if msg.String() == "ctrl+c" {
+		switch msg.String() {
+		case "ctrl+c":
 			return f, tea.Quit
+		case "esc":
+			return f.back()
 		}
 		switch f.step {
+		case stepTemplate:
+			sel, chosen, quit := f.pick(msg, len(f.templates), f.tmplIdx)
+			f.tmplIdx = sel
+			switch {
+			case quit:
+				return f, tea.Quit
+			case chosen:
+				return f.chooseTemplate(true), textinput.Blink
+			}
+			return f, nil
 		case stepAgent:
-			return f.updateAgent(msg)
+			sel, chosen, _ := f.pick(msg, len(f.agents), f.agentIdx)
+			f.agentIdx = sel
+			if chosen {
+				return f.enterDir(true), textinput.Blink
+			}
+			return f, nil
 		case stepDir:
 			return f.updateDir(msg)
+		case stepRef:
+			return f.updateRef(msg)
 		case stepName:
 			return f.updateName(msg)
 		}
@@ -103,38 +153,98 @@ func (f form) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return f, nil
 }
 
-func (f form) updateAgent(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "esc", "q":
+// back returns to the previous step, or quits from the first.
+func (f form) back() (tea.Model, tea.Cmd) {
+	if len(f.history) == 0 {
 		return f, tea.Quit
-	case "up", "k", "ctrl+p", "shift+tab":
-		f.agent = (f.agent - 1 + len(f.agents)) % len(f.agents)
-	case "down", "j", "ctrl+n", "tab":
-		f.agent = (f.agent + 1) % len(f.agents)
-	case "enter":
-		f.step = stepDir
+	}
+	f.step = f.history[len(f.history)-1]
+	f.history = f.history[:len(f.history)-1]
+	f.search.Blur()
+	f.ref.Blur()
+	f.name.Blur()
+	switch f.step {
+	case stepDir:
 		f.search.Focus()
-		return f, textinput.Blink
-	default:
-		// digits pick directly
-		if s := msg.String(); len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
-			if i := int(s[0] - '1'); i < len(f.agents) {
-				f.agent = i
-				f.step = stepDir
-				f.search.Focus()
-				return f, textinput.Blink
+	case stepRef:
+		f.ref.Focus()
+	case stepName:
+		f.name.Focus()
+	}
+	return f, textinput.Blink
+}
+
+func (f form) goTo(s step, remember bool) form {
+	if remember {
+		f.history = append(f.history, f.step)
+	}
+	f.step = s
+	return f
+}
+
+// pick handles a pick-one list of n items: arrows, digits, Enter. It returns
+// the new selection, whether it was chosen, and whether q asked to quit.
+func (f form) pick(msg tea.KeyMsg, n, sel int) (int, bool, bool) {
+	switch msg.String() {
+	case "q":
+		return sel, false, len(f.history) == 0
+	case "up", "k", "ctrl+p", "shift+tab":
+		return (sel - 1 + n) % n, false, false
+	case "down", "j", "ctrl+n", "tab":
+		return (sel + 1) % n, false, false
+	case "enter":
+		return sel, true, false
+	}
+	if s := msg.String(); len(s) == 1 && s[0] >= '1' && s[0] <= '9' {
+		if i := int(s[0] - '1'); i < n {
+			return i, true, false
+		}
+	}
+	return sel, false, false
+}
+
+// chooseTemplate moves on from the template: to the agent list when more than
+// one agent fits, else straight to the folder.
+func (f form) chooseTemplate(remember bool) form {
+	f.agents = f.cfg.agentsFor(f.tmpl())
+	f.agentIdx = 0
+	if len(f.agents) == 0 {
+		f.err = "no agent in the config works with " + f.tmpl().Label
+		return f
+	}
+	if len(f.agents) == 1 {
+		return f.enterDir(remember)
+	}
+	return f.goTo(stepAgent, remember)
+}
+
+func (f form) enterDir(remember bool) form {
+	f = f.goTo(stepDir, remember)
+	f.search.SetValue("")
+	f.setDirCandidates()
+	f.search.Focus()
+	return f
+}
+
+// setDirCandidates offers the template's folder first, when it exists.
+func (f *form) setDirCandidates() {
+	dirs := f.allDirs
+	if d := f.tmpl().Dir; d != "" {
+		if fi, err := os.Stat(expandHome(d)); err == nil && fi.IsDir() {
+			first := tildePath(filepath.Clean(expandHome(d)))
+			dirs = []string{first}
+			for _, x := range f.allDirs {
+				if x != first {
+					dirs = append(dirs, x)
+				}
 			}
 		}
 	}
-	return f, nil
+	f.picker.setCandidates(dirs, f.search.Value())
 }
 
 func (f form) updateDir(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc":
-		f.step = stepAgent
-		f.search.Blur()
-		return f, nil
 	case "up", "ctrl+p":
 		f.picker.move(-1)
 		return f, nil
@@ -152,18 +262,14 @@ func (f form) updateDir(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return f, nil
 		}
 		f.dir = dir
-		taken := f.hc.Names()
-		if sessions, err := f.tmux.Sessions(); err == nil {
-			for _, s := range sessions {
-				taken = append(taken, s.Name)
-			}
-		}
-		f.name.SetValue(sessionName(dir, f.agents[f.agent].Tag, taken))
-		f.name.CursorEnd()
 		f.search.Blur()
-		f.name.Focus()
-		f.step = stepName
-		return f, textinput.Blink
+		if f.tmpl().Ask != "" {
+			f = f.goTo(stepRef, true)
+			f.ref.Placeholder = f.tmpl().Hint
+			f.ref.Focus()
+			return f, textinput.Blink
+		}
+		return f.toName()
 	}
 	var cmd tea.Cmd
 	before := f.search.Value()
@@ -174,14 +280,56 @@ func (f form) updateDir(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return f, cmd
 }
 
+func (f form) updateRef(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "enter" {
+		if strings.TrimSpace(f.ref.Value()) == "" {
+			f.err = f.tmpl().Ask + " is needed"
+			return f, nil
+		}
+		f.ref.Blur()
+		return f.toName()
+	}
+	var cmd tea.Cmd
+	f.ref, cmd = f.ref.Update(msg)
+	return f, cmd
+}
+
+func (f form) vars(name string) vars {
+	a := f.agent()
+	return vars{agent: a.Command, name: name, folder: filepath.Base(f.dir), tag: a.Tag, ref: strings.TrimSpace(f.ref.Value())}
+}
+
+// toName proposes a name, or, for a template that fixes it, creates the
+// session (or switches to the one that exists) right away.
+func (f form) toName() (tea.Model, tea.Cmd) {
+	if pattern := f.tmpl().Name; pattern != "" {
+		name, err := expand(pattern, f.vars(""))
+		if err != nil {
+			f.err = err.Error()
+			return f, nil
+		}
+		name = cleanName(name)
+		if f.tmux.HasSession(name) {
+			f.busy = true
+			t := f.tmux
+			return f, func() tea.Msg { return createdMsg{t.SwitchClient("", name)} }
+		}
+		return f.start(name)
+	}
+	taken := f.hc.Names()
+	if sessions, err := f.tmux.Sessions(); err == nil {
+		for _, s := range sessions {
+			taken = append(taken, s.Name)
+		}
+	}
+	f.name.SetValue(sessionName(f.dir, f.agent().Tag, taken))
+	f.name.CursorEnd()
+	f.name.Focus()
+	return f.goTo(stepName, true), textinput.Blink
+}
+
 func (f form) updateName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "esc":
-		f.step = stepDir
-		f.name.Blur()
-		f.search.Focus()
-		return f, textinput.Blink
-	case "enter":
+	if msg.String() == "enter" {
 		name := cleanName(f.name.Value())
 		if name == "" {
 			f.err = "the session needs a name"
@@ -191,27 +339,36 @@ func (f form) updateName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			f.err = "a session called " + name + " already exists"
 			return f, nil
 		}
-		f.busy = true
-		return f, f.create(name)
+		return f.start(name)
 	}
 	var cmd tea.Cmd
 	f.name, cmd = f.name.Update(msg)
 	return f, cmd
 }
 
+// start builds the command line and creates the session.
+func (f form) start(name string) (tea.Model, tea.Cmd) {
+	pattern, _ := f.tmpl().command(f.agent())
+	command, err := expand(pattern, f.vars(name))
+	if err != nil {
+		f.err = err.Error()
+		return f, nil
+	}
+	f.busy = true
+	return f, create(f.tmux, f.hc, f.useHC, name, f.dir, command)
+}
+
 // create starts the session and switches the client to it.
-func (f form) create(name string) tea.Cmd {
-	a, dir, t, h, useHC := f.agents[f.agent], f.dir, f.tmux, f.hc, f.useHC
+func create(t Tmux, h HC, useHC bool, name, dir, command string) tea.Cmd {
 	return func() tea.Msg {
 		var err error
 		if useHC {
-			command := a.Command
 			if command == "" {
 				command = loginShell()
 			}
 			err = h.Launch(name, dir, command)
 		} else {
-			err = t.NewShellSession(name, dir, a.Command)
+			err = t.NewShellSession(name, dir, command)
 		}
 		if err != nil {
 			return createdMsg{err}
@@ -245,32 +402,73 @@ var (
 
 const dirListRows = 8
 
+// crumbs is the header: what has been chosen so far.
+func (f form) crumbs(stepName string) string {
+	parts := []string{}
+	if f.step > stepTemplate && len(f.templates) > 1 {
+		parts = append(parts, f.tmpl().Label)
+	}
+	if f.step > stepAgent && len(f.agents) > 0 {
+		parts = append(parts, f.agent().Label)
+	}
+	parts = append(parts, stepName)
+	return titleSt.Render("New session") + dim.Render(" · "+strings.Join(parts, " · "))
+}
+
+func listLines(labels []string, sel int) []string {
+	var out []string
+	for i, l := range labels {
+		label := fmt.Sprintf(" %d  %s ", i+1, l)
+		if i == sel {
+			out = append(out, selSt.Render(label))
+		} else {
+			out = append(out, dim.Render(label))
+		}
+	}
+	return out
+}
+
 func (f form) View() string {
 	w := max(20, f.width-2)
-	a := f.agents[f.agent]
 	var lines []string
 	var help string
+	back := "esc cancel"
+	if len(f.history) > 0 {
+		back = "esc back"
+	}
 	switch f.step {
-	case stepAgent:
-		lines = append(lines, titleSt.Render("New session")+dim.Render(" · agent"), "")
-		for i, ag := range f.agents {
-			label := fmt.Sprintf(" %d  %s ", i+1, ag.Label)
-			if i == f.agent {
-				lines = append(lines, selSt.Render(label))
-			} else {
-				lines = append(lines, dim.Render(label))
-			}
+	case stepTemplate:
+		lines = append(lines, f.crumbs("template"), "")
+		var labels []string
+		for _, t := range f.templates {
+			labels = append(labels, t.Label)
 		}
-		help = "↑↓ pick · 1-9 choose · enter next · esc cancel"
+		lines = append(lines, listLines(labels, f.tmplIdx)...)
+		help = "↑↓ pick · 1-9 choose · enter next · " + back
+	case stepAgent:
+		lines = append(lines, f.crumbs("agent"), "")
+		var labels []string
+		for _, a := range f.agents {
+			labels = append(labels, a.Label)
+		}
+		lines = append(lines, listLines(labels, f.agentIdx)...)
+		help = "↑↓ pick · 1-9 choose · enter next · " + back
 	case stepDir:
-		lines = append(lines, titleSt.Render("New session")+dim.Render(" · "+a.Label+" · folder"), "")
+		lines = append(lines, f.crumbs("folder"), "")
 		in := f.search
 		in.Width = max(10, w-10)
 		lines = append(lines, titleSt.Render("Folder ")+" "+in.View())
 		lines = append(lines, f.viewDirList(w, dirListRows)...)
-		help = "type to search · ↑↓ pick · enter next · esc back"
+		help = "type to search · ↑↓ pick · enter next · " + back
+	case stepRef:
+		lines = append(lines, f.crumbs(strings.ToLower(f.tmpl().Ask)), "")
+		lines = append(lines, dim.Render("Folder  ")+tildePath(f.dir))
+		in := f.ref
+		in.Width = max(10, w-10)
+		lines = append(lines, titleSt.Render(fmt.Sprintf("%-7s", f.tmpl().Ask))+" "+in.View())
+		help = "enter next · " + back
 	case stepName:
-		lines = append(lines, titleSt.Render("New session")+dim.Render(" · "+a.Label+" · name"), "")
+		lines = append(lines, f.crumbs("name"), "")
 		lines = append(lines, dim.Render("Folder  ")+tildePath(f.dir))
 		in := f.name
 		in.Width = max(10, w-10)
@@ -279,7 +477,7 @@ func (f form) View() string {
 		if f.useHC {
 			via = "hc"
 		}
-		help = "enter create (via " + via + ") · esc back"
+		help = "enter create (via " + via + ") · " + back
 	}
 	lines = append(lines, "")
 	switch {

@@ -21,7 +21,7 @@ Usage:
   agent-tabs new [-cwd DIR]             new-session form (run in a tmux popup)
   agent-tabs terminal                   for a new terminal window: attach to tmux,
                                         or start a new session if one is attached
-  agent-tabs agents                     print the agents the form offers, and their file
+  agent-tabs config                     print the agents and templates the form offers
 `
 
 func main() {
@@ -41,8 +41,8 @@ func main() {
 		err = runNew(args)
 	case "terminal":
 		err = launchTerminal()
-	case "agents":
-		err = printAgents()
+	case "config":
+		err = printConfig()
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:
@@ -77,19 +77,19 @@ func runNew(args []string) error {
 	if *cwd == "" {
 		*cwd, _ = os.Getwd()
 	}
-	agents, err := loadAgents(agentsPath())
+	cfg, err := loadConfig(configPath())
 	if err != nil {
 		return err
 	}
 	h := HC{}
-	f := newForm(Tmux{}, h, agents, *cwd, h.CanLaunch())
+	f := newForm(Tmux{}, h, cfg, *cwd, h.CanLaunch())
 	_, err = tea.NewProgram(f, tea.WithAltScreen()).Run()
 	return err
 }
 
-func printAgents() error {
-	path := agentsPath()
-	agents, err := loadAgents(path)
+func printConfig() error {
+	path := configPath()
+	cfg, err := loadConfig(path)
 	if err != nil {
 		return err
 	}
@@ -98,12 +98,31 @@ func printAgents() error {
 	} else {
 		fmt.Printf("# %s\n", path)
 	}
-	for _, a := range agents {
+	fmt.Println("\nAgents:")
+	for _, a := range cfg.Agents {
 		command := a.Command
 		if command == "" {
 			command = "(plain shell)"
 		}
-		fmt.Printf("%-10s %-28s %s\n", a.Tag, a.Label, command)
+		fmt.Printf("  %-10s %-28s %-8s %s\n", a.Tag, a.Label, a.Kind, command)
+	}
+	fmt.Println("\nTemplates:")
+	for _, t := range cfg.templates() {
+		var with []string
+		for _, a := range cfg.agentsFor(t) {
+			with = append(with, a.Tag)
+		}
+		extra := ""
+		if t.Name != "" {
+			extra += " name=" + t.Name
+		}
+		if t.Dir != "" {
+			extra += " dir=" + t.Dir
+		}
+		if t.Ask != "" {
+			extra += " asks=" + t.Ask
+		}
+		fmt.Printf("  %-28s agents: %s%s\n", t.Label, strings.Join(with, ","), extra)
 	}
 	return nil
 }
