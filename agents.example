@@ -1,0 +1,14 @@
+# agent-tabs: the agents the new-session form offers (Ctrl+n), in order.
+# Copy to ~/.config/agent-tabs/agents (or $XDG_CONFIG_HOME/agent-tabs/agents)
+# and edit it there; that file stays private to your machine.
+#
+# One per line: TAG | LABEL | COMMAND
+#   TAG      goes into session names: <folder>-<tag>
+#   LABEL    is what the form shows
+#   COMMAND  runs in the chosen folder; leave it empty for a plain shell.
+#            Everything after the second | is the command, so it may contain |.
+claude   | Claude Code              | claude
+work     | Claude Code (work)       | CLAUDE_CONFIG_DIR=~/.claude-work claude
+codex    | Codex                    | codex
+opencode | opencode                 | opencode
+sh       | Plain shell              |

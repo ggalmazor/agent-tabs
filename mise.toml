@@ -1,0 +1,14 @@
+[tools]
+go = "1.27.1"
+
+[tasks.test]
+description = "Format check, vet and unit tests"
+run = ["test -z \"$(gofmt -l .)\"", "go vet ./...", "go test ./..."]
+
+[tasks.build]
+description = "Build ./agent-tabs"
+run = "go build -o agent-tabs ."
+
+[tasks.install]
+description = "Build and install to ~/.local/bin/agent-tabs"
+run = "go build -o ~/.local/bin/agent-tabs ."
