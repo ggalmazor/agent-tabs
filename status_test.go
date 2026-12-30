@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -27,7 +28,8 @@ func TestDetectStatus(t *testing.T) {
 
 func TestParseSessions(t *testing.T) {
 	// list-sessions sorts by name ("20" before "PR"); we want creation order ($ id)
-	out := "20\t%21\tbash\t/home/u\t$20\nbad line\nPR\t%19\tclaude\t/home/u/src/api\t$18\n"
+	row := func(f ...string) string { return strings.Join(f, fieldSep) + "\n" }
+	out := row("20", "%21", "bash", "/home/u", "$20") + "bad line\n" + row("PR", "%19", "claude", "/home/u/src/api", "$18")
 	got := parseSessions(out)
 	if len(got) != 2 {
 		t.Fatalf("got %d sessions, want 2", len(got))

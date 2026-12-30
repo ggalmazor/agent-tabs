@@ -20,7 +20,11 @@ type Session struct {
 	ID      int    // numeric part of session_id; increases with creation
 }
 
-const sessionFormat = "#{session_name}\t#{pane_id}\t#{pane_current_command}\t#{pane_current_path}\t#{session_id}"
+// fieldSep separates the fields of sessionFormat. Not a tab: some tmux builds
+// print control characters in format output as "_".
+const fieldSep = "␞"
+
+var sessionFormat = strings.Join([]string{"#{session_name}", "#{pane_id}", "#{pane_current_command}", "#{pane_current_path}", "#{session_id}"}, fieldSep)
 
 // parseSessions parses `tmux list-sessions -F sessionFormat` output into tab
 // order: creation order, which is also the order #{S:} loops in the status bar.
@@ -28,7 +32,7 @@ const sessionFormat = "#{session_name}\t#{pane_id}\t#{pane_current_command}\t#{p
 func parseSessions(out string) []Session {
 	var sessions []Session
 	for _, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		f := strings.Split(line, "\t")
+		f := strings.Split(line, fieldSep)
 		if len(f) != 5 {
 			continue
 		}
